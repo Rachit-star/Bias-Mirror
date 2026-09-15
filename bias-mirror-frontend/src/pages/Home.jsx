@@ -11,7 +11,7 @@ export default function Home() {
           Uncover the bias<br />in your writing<span className="hero-dot">.</span>
         </h1>
         <p className="hero-sub">
-          Paste any text and get an instant breakdown of hidden biases — powered by a fine-tuned XLM-RoBERTa model.
+          Paste any text and get an instant breakdown of hidden biases — powered by a fine-tuned ELECTRA Transformer model.
         </p>
         <div className="hero-tags">
           {TAGS.map((t) => (
