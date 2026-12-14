@@ -1,152 +1,210 @@
-import React from "react";
-import HighlightedText from "./HighlightedText";
+import { useState } from "react";
+import { motion } from "framer-motion";
 
-const LABEL_COLORS = {
-  gender:    "c2",
-  racial:    "c0",
-  political: "c4",
-  toxic:     "c5",
-  neutral:   "c1",
+const LABEL_ORDER = ["gender", "racial", "physical_appearance", "political", "toxic"];
+
+const LABEL_DISPLAY = {
+  gender: "Gender",
+  racial: "Racial / Cultural",
+  physical_appearance: "Appearance",
+  political: "Political",
+  toxic: "Toxic / Hostile",
 };
 
-function ScoreBar({ label, value }) {
-  const pct = Math.round((value || 0) * 100);
-  const colorClass = LABEL_COLORS[label] || "c3";
-  return (
-    <div className="score-row">
-      <span className="score-row-label">{label}</span>
-      <div className="score-bar-track">
-        <div className={`score-bar-fill ${colorClass}`} style={{ width: `${pct}%` }} />
-      </div>
-      <span className="score-row-pct">{pct}%</span>
-    </div>
-  );
-}
+const BAR_COLORS = {
+  gender: "c-gender",
+  racial: "c-racial",
+  physical_appearance: "c-appearance",
+  political: "c-political",
+  toxic: "c-toxic",
+};
 
-function RewriteBlock({ highlight, index, rewrites, rewriting, onRewrite }) {
-  const rewritten = rewrites[index];
-  const isLoading = rewriting[index];
+export default function BiasReport({
+  result,
+  onRewrite,
+  rewriteData,
+  rewriting,
+  rewriteError,
+  onApplyRewrite,
+}) {
+  const [copiedKey, setCopiedKey] = useState(null);
+  const [rwTab, setRwTab] = useState("casual");
 
-  return (
-    <div className="rewrite-block">
-      <div className="rewrite-original">
-        <span className={`hl-badge-inline ${highlight.label}`}>{highlight.label}</span>
-        <span>{highlight.text || "—"}</span>
-      </div>
+  if (!result) return null;
 
-      {rewritten ? (
-        <div className="rewrite-result">
-          <span className="rewrite-label">Rewritten</span>
-          <p>{rewritten}</p>
-        </div>
-      ) : (
-        <button
-          className="btn btn-ghost btn-sm"
-          onClick={() => onRewrite(highlight.text, highlight.label, index)}
-          disabled={isLoading}
-        >
-          {isLoading ? (
-            <><span className="spinner" style={{ width: 12, height: 12, borderWidth: 2 }} />Rewriting…</>
-          ) : (
-            <>✦ Rewrite neutrally</>
-          )}
-        </button>
-      )}
-    </div>
-  );
-}
+  // Normalize gracefully whether backend returns v3 or v2 JSON
+  const rawScores = result.scores || {};
+  const scores = {};
+  for (const k of LABEL_ORDER) {
+    scores[k] = Number(rawScores[k] ?? 0);
+  }
 
-export default function BiasReport({ data, rewrites = {}, rewriting = {}, onRewrite }) {
-  const { scores = {}, highlights = [], suggestions = [], original_text = "" } = data;
+  const biasScore =
+    typeof result.bias_score === "number"
+      ? result.bias_score
+      : Math.max(...Object.values(scores), 0);
 
-  // Attach original text to each highlight for rewrite
-  const highlightsWithText = highlights.map((h) => ({
-    ...h,
-    text: original_text.slice(h.start, h.end),
-  }));
+  const neutralScore =
+    typeof result.neutral_score === "number"
+      ? result.neutral_score
+      : Math.max(0, 1 - biasScore);
 
-  const biasHighlights = highlightsWithText.filter((h) => h.label !== "neutral");
+  const flaggedLabels =
+    result.flagged_labels ||
+    LABEL_ORDER.filter((k) => scores[k] >= (result.thresholds?.[k] ?? 0.5));
 
-  const totalBias = Math.round(
-    Object.entries(scores)
-      .filter(([k]) => k !== "neutral")
-      .reduce((s, [, v]) => s + v, 0) /
-    Math.max(Object.keys(scores).filter((k) => k !== "neutral").length, 1) * 100
-  );
+  const isBiased = typeof result.is_biased === "boolean" ? result.is_biased : flaggedLabels.length > 0;
+  const pct = (x) => Math.round(x * 100);
+
+  const handleCopy = (key, txt) => {
+    navigator.clipboard.writeText(txt);
+    setCopiedKey(key);
+    setTimeout(() => setCopiedKey(null), 1600);
+  };
 
   return (
     <div className="report">
+      {/* Header Verdict */}
       <div className="report-header">
-        <div className="report-title">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
-          Analysis Results
-        </div>
-        <div className="report-overall">
-          Bias score <strong>{totalBias}%</strong>
-        </div>
-      </div>
-
-      {/* Scores */}
-      <div className="scores-section">
-        {Object.entries(scores).map(([label, value]) => (
-          <ScoreBar key={label} label={label} value={value} />
-        ))}
-      </div>
-
-      {/* Highlighted text */}
-      <div className="highlights-section">
-        <div className="section-heading">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M4 7V4h16v3"/><path d="M9 20h6"/><path d="M12 4v16"/></svg>
-          Highlighted Bias
-        </div>
-        {highlights.length > 0 ? (
-          <HighlightedText text={original_text} highlights={highlights} />
-        ) : (
-          <div className="empty-state">No biased phrases detected.</div>
-        )}
-      </div>
-
-      {/* Rewrite section */}
-      {biasHighlights.length > 0 && (
-        <div className="highlights-section">
-          <div className="section-heading">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>
-            Rewrite Suggestions
+        <div>
+          <div className="section-heading" style={{ marginBottom: 4 }}>
+            Mirror Diagnostic
           </div>
-          <div className="rewrite-list">
-            {biasHighlights.map((h, i) => (
-              <RewriteBlock
-                key={i}
-                index={i}
-                highlight={h}
-                rewrites={rewrites}
-                rewriting={rewriting}
-                onRewrite={onRewrite}
-              />
+          <div className="verdict-row">
+            <span className={`verdict-pill ${isBiased ? "biased" : "clean"}`}>
+              {isBiased ? `Bias Detected · ${pct(biasScore)}%` : `Neutral · ${pct(neutralScore)}%`}
+            </span>
+            {flaggedLabels.map((lbl) => (
+              <span key={lbl} className={`hl-badge-inline ${lbl}`}>
+                {lbl.replace("_", " ")}
+              </span>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      {/* 5 Independent Multi-Label Bars + Neutral */}
+      <div className="scores-section">
+        {LABEL_ORDER.map((lbl) => {
+          const val = pct(scores[lbl]);
+          const active = flaggedLabels.includes(lbl);
+          return (
+            <div key={lbl} className="score-row">
+              <span className={`score-row-label ${active ? "active" : ""}`}>
+                {LABEL_DISPLAY[lbl]}
+              </span>
+              <div className="score-bar-track">
+                <motion.div
+                  className={`score-bar-fill ${BAR_COLORS[lbl]}`}
+                  initial={{ width: 0 }}
+                  animate={{ width: `${val}%` }}
+                  transition={{ duration: 0.45, ease: "easeOut" }}
+                />
+              </div>
+              <span className="score-row-pct">{val}%</span>
+            </div>
+          );
+        })}
+
+        <div className="score-row neutral-row">
+          <span className="score-row-label">Neutral</span>
+          <div className="score-bar-track">
+            <motion.div
+              className="score-bar-fill c-neutral"
+              initial={{ width: 0 }}
+              animate={{ width: `${pct(neutralScore)}%` }}
+              transition={{ duration: 0.45, ease: "easeOut" }}
+            />
+          </div>
+          <span className="score-row-pct">{pct(neutralScore)}%</span>
+        </div>
+      </div>
+
+      {/* Flagged Words Chips */}
+      {result.highlighted_words?.length > 0 && (
+        <div className="highlights-section">
+          <div className="section-heading">Key Contributing Terms</div>
+          <div className="word-chips">
+            {result.highlighted_words.map((w, i) => (
+              <span key={i} className="word-chip">
+                {w}
+              </span>
             ))}
           </div>
         </div>
       )}
 
-      {/* Suggestions */}
-      <div className="suggestions-section">
-        <div className="section-heading">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M12 2a7 7 0 0 0-7 7c0 3 2 5.5 4 7h6c2-1.5 4-4 4-7a7 7 0 0 0-7-7Z"/><path d="M9 21h6"/><path d="M10 17h4"/></svg>
-          Suggestions
-        </div>
-        {suggestions.length > 0 ? (
-          <ul className="suggestions-list">
-            {suggestions.map((s, i) => (
-              <li key={i} className="suggestion-item">
-                <svg className="suggestion-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 2a7 7 0 0 0-7 7c0 3 2 5.5 4 7h6c2-1.5 4-4 4-7a7 7 0 0 0-7-7Z"/><path d="M9 21h6"/><path d="M10 17h4"/></svg>
-                {s}
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <div className="empty-state">No suggestions — your text looks good!</div>
-        )}
-      </div>
+      {/* Rewrite Studio */}
+      {isBiased && !rewriteData && (
+        <button
+          type="button"
+          className="btn btn-silver-full"
+          onClick={onRewrite}
+          disabled={rewriting}
+        >
+          {rewriting ? "Generating Neutral Rewrites..." : "✨ Suggest Neutral Rewrite"}
+        </button>
+      )}
+
+      {rewriteError && <div className="error-box">{rewriteError}</div>}
+
+      {rewriteData && (
+        <motion.div
+          className="rewrite-studio"
+          initial={{ opacity: 0, y: 6 }}
+          animate={{ opacity: 1, y: 0 }}
+        >
+          <div className="rewrite-studio-top">
+            <span className="rewrite-label">
+              {rewriteData.actually_neutral ? "✓ Looks Neutral on Review" : "✨ Neutral Rewrite Studio"}
+            </span>
+            {!rewriteData.actually_neutral && (
+              <div className="rw-tabs">
+                <button
+                  type="button"
+                  className={`rw-tab ${rwTab === "casual" ? "active" : ""}`}
+                  onClick={() => setRwTab("casual")}
+                >
+                  Casual
+                </button>
+                <button
+                  type="button"
+                  className={`rw-tab ${rwTab === "professional" ? "active" : ""}`}
+                  onClick={() => setRwTab("professional")}
+                >
+                  Professional
+                </button>
+              </div>
+            )}
+          </div>
+
+          {rewriteData.explanation && (
+            <p className="rw-explanation">{rewriteData.explanation}</p>
+          )}
+
+          {!rewriteData.actually_neutral && rewriteData.rewrites && (
+            <div className="rewrite-block">
+              <p className="rw-output">{rewriteData.rewrites[rwTab]}</p>
+              <div className="rw-actions">
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={() => onApplyRewrite(rewriteData.rewrites[rwTab])}
+                >
+                  Apply to Editor
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => handleCopy(rwTab, rewriteData.rewrites[rwTab])}
+                >
+                  {copiedKey === rwTab ? "Copied ✓" : "Copy"}
+                </button>
+              </div>
+            </div>
+          )}
+        </motion.div>
+      )}
     </div>
   );
 }

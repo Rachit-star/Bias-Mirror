@@ -1,8 +1,11 @@
-fastapi
-uvicorn
-pydantic
-torch --index-url https://download.pytorch.org/whl/cpu
-transformers
-python-multipart
-python-dotenv
-groq
+fastapi>=0.115.0
+uvicorn[standard]>=0.30.0
+transformers>=4.44.0
+sentencepiece>=0.2.0
+protobuf>=4.25.0
+safetensors>=0.4.3
+huggingface-hub>=0.24.0
+openai>=1.50.0
+slowapi>=0.1.9
+pydantic>=2.7.0
+python-dotenv>=1.0.1

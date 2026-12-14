@@ -1,44 +1,41 @@
 import React from "react";
 
-export default function HighlightedText({ text = "", highlights = [] }) {
-  if (!text) return <div className="empty-state">No text to display.</div>;
+function escapeRegExp(str) {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
 
-  const sorted = [...highlights].sort((a, b) => a.start - b.start);
-  const parts = [];
-  let cursor = 0;
+export default function HighlightedText({
+  text = "",
+  highlightedWords = [],
+  flaggedLabels = [],
+  highlights = [],
+}) {
+  if (!text) return null;
 
-  sorted.forEach((h) => {
-    const start = Math.max(0, h.start);
-    const end = Math.min(text.length, h.end);
-    if (start > cursor) {
-      parts.push({ type: "plain", text: text.slice(cursor, start) });
-    }
-    if (start < end) {
-      parts.push({ type: "highlight", text: text.slice(start, end), meta: h });
-    }
-    cursor = Math.max(cursor, end);
-  });
+  // Merge v3 highlighted_words + optional v2 phrase highlights
+  const words = highlightedWords.length
+    ? highlightedWords
+    : highlights.map((h) => h.phrase || h.text).filter(Boolean);
 
-  if (cursor < text.length) {
-    parts.push({ type: "plain", text: text.slice(cursor) });
+  if (!words.length) {
+    return <div className="highlighted-text">{text}</div>;
   }
+
+  const primaryClass = flaggedLabels[0] || "unknown";
+  const pattern = new RegExp(`(${words.map(escapeRegExp).join("|")})`, "gi");
+  const parts = text.split(pattern);
 
   return (
     <div className="highlighted-text">
-      {parts.map((p, i) =>
-        p.type === "plain" ? (
-          <span key={i}>{p.text}</span>
-        ) : (
-          <span
-            key={i}
-            className={`hl ${(p.meta.label || "unknown").toLowerCase()}`}
-            title={p.meta.reason || p.meta.label}
-          >
-            {p.text}
-            <span className="hl-badge">{p.meta.label}</span>
-          </span>
-        )
-      )}
+      {parts.map((part, idx) => {
+        const isHit = words.some((w) => w.toLowerCase() === part.toLowerCase());
+        if (!isHit) return <React.Fragment key={idx}>{part}</React.Fragment>;
+        return (
+          <mark key={idx} className={`hl ${primaryClass}`} title={`Flagged contributor (${primaryClass.replace("_", " ")})`}>
+            {part}
+          </mark>
+        );
+      })}
     </div>
   );
 }
