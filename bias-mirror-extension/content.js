@@ -22,20 +22,34 @@
     }[ch]));
   }
 
+  // Safe storage helper - never throws if chrome.storage is missing
+  function getSettings(defaults, callback) {
+    try {
+      if (typeof chrome !== "undefined" && chrome.storage?.local) {
+        chrome.storage.local.get(defaults, (res) => callback(res || defaults));
+        return;
+      }
+    } catch (_) {}
+    callback(defaults);
+  }
+
   function ensureShadow() {
-    if (host) return;
-    host = document.createElement("div");
-    host.id = "bias-mirror-ext-host";
-    host.style.cssText = "position:fixed; top:0; left:0; z-index:2147483647; pointer-events:none;";
-    document.documentElement.appendChild(host);
-    shadow = host.attachShadow({ mode: "open" });
+    if (shadow) return shadow;
+    host = document.getElementById("bias-mirror-ext-host");
+    if (!host) {
+      host = document.createElement("div");
+      host.id = "bias-mirror-ext-host";
+      host.style.cssText = "position:fixed; top:0; left:0; z-index:2147483647; pointer-events:none;";
+      document.documentElement.appendChild(host);
+    }
+    shadow = host.shadowRoot || host.attachShadow({ mode: "open" });
+    return shadow;
   }
 
   function clearUI() {
     if (shadow) shadow.innerHTML = "";
   }
 
-  // Dismiss on Escape
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") clearUI();
   });
@@ -45,8 +59,8 @@
     if (active && (active.tagName === "TEXTAREA" || (active.tagName === "INPUT" && /text|search|url|email/i.test(active.type)))) {
       const start = active.selectionStart ?? 0;
       const end = active.selectionEnd ?? 0;
-      const txt = active.value.slice(start, end).trim();
-      if (txt.length >= 4 && txt.length <= 1000) {
+      const txt = (active.value || "").slice(start, end).trim();
+      if (txt.length >= 3 && txt.length <= 1000) {
         const r = active.getBoundingClientRect();
         return { text: txt, rect: { left: r.left + 16, bottom: r.top + 36 }, editableEl: active, start, end, range: null };
       }
@@ -54,7 +68,7 @@
     const sel = window.getSelection();
     if (!sel || sel.rangeCount === 0) return null;
     const txt = sel.toString().trim();
-    if (txt.length < 4 || txt.length > 1000) return null;
+    if (txt.length < 3 || txt.length > 1000) return null;
     const range = sel.getRangeAt(0).cloneRange();
     const rect = range.getBoundingClientRect();
     const container = range.commonAncestorContainer;
@@ -64,10 +78,10 @@
   }
 
   function renderPill(rect) {
-    ensureShadow();
+    const s = ensureShadow();
     const top = Math.min(window.innerHeight - 48, Math.max(8, (rect?.bottom || 40) + 8));
     const left = Math.min(window.innerWidth - 150, Math.max(8, rect?.left || 24));
-    shadow.innerHTML = `
+    s.innerHTML = `
       <style>
         .pill {
           pointer-events:auto; position:fixed; top:${top}px; left:${left}px;
@@ -80,18 +94,18 @@
       </style>
       <button class="pill" id="bm-check"><span class="dot"></span>Check Bias</button>
     `;
-    shadow.getElementById("bm-check").addEventListener("click", (e) => {
+    s.getElementById("bm-check")?.addEventListener("click", (e) => {
       e.stopPropagation();
       runAnalyze();
     });
   }
 
   function renderCard(bodyHtml) {
-    ensureShadow();
-    const rect = lastSelection.rect || { left: 24, bottom: 24 };
-    const top = Math.min(window.innerHeight - 400, Math.max(12, rect.bottom + 10));
-    const left = Math.min(window.innerWidth - 368, Math.max(12, rect.left));
-    shadow.innerHTML = `
+    const s = ensureShadow();
+    const rect = lastSelection?.rect || { left: 24, bottom: 24 };
+    const top = Math.min(window.innerHeight - 400, Math.max(12, (rect?.bottom || 24) + 10));
+    const left = Math.min(window.innerWidth - 368, Math.max(12, rect?.left || 24));
+    s.innerHTML = `
       <style>
         .card {
           pointer-events:auto; position:fixed; top:${top}px; left:${left}px; width:348px;
@@ -127,26 +141,33 @@
       </style>
       <div class="card">${bodyHtml}</div>
     `;
-    const closeBtn = shadow.getElementById("bm-close");
-    if (closeBtn) closeBtn.addEventListener("click", clearUI);
+    s.getElementById("bm-close")?.addEventListener("click", clearUI);
   }
 
   function runAnalyze() {
     renderCard(`<div class="hdr"><span class="title">Bias Mirror</span><button class="close" id="bm-close">×</button></div><div id="bm-status" style="color:#91847e;">Analyzing text...</div>`);
+    const targetText = lastSelection?.text || "";
+    if (!targetText) {
+      renderCard(`<div class="hdr"><span class="title">Bias Mirror</span><button class="close" id="bm-close">×</button></div><div style="color:#e06c75;">No text selected.</div>`);
+      return;
+    }
+
     const wakeTimer = setTimeout(() => {
       const st = shadow?.getElementById("bm-status");
-      if (st) st.textContent = "Waking Hugging Face Space (first call takes ~15s)...";
-    }, 3000);
+      if (st) st.textContent = "Connecting to backend...";
+    }, 2500);
 
-    chrome.runtime.sendMessage({ type: "ANALYZE", payload: { text: lastSelection.text } }, (res) => {
+    chrome.runtime.sendMessage({ type: "ANALYZE", payload: { text: targetText } }, (res) => {
       clearTimeout(wakeTimer);
       if (!res || !res.ok) {
         renderCard(`<div class="hdr"><span class="title">Bias Mirror</span><button class="close" id="bm-close">×</button></div><div style="color:#e06c75;">Error: ${esc(res?.error || "Backend offline")}</div>`);
         return;
       }
-      const d = res.data;
-      const pct = (x) => Math.round(x * 100);
-      const rows = Object.entries(d.scores)
+      const d = res.data || {};
+      const scores = d.scores || {};
+      const pct = (x) => Math.round(Number(x || 0) * 100);
+
+      const rows = Object.entries(scores)
         .map(([k, v]) => `
           <div class="bar-row">
             <span class="bar-lbl">${esc(k.replace("_", " "))}</span>
@@ -155,11 +176,12 @@
           </div>`)
         .join("");
 
+      const neutralVal = d.neutral_score !== undefined ? d.neutral_score : Math.max(0, 1 - (d.bias_score || 0));
       const neutralRow = `
         <div class="bar-row neut">
           <span class="bar-lbl">Neutral</span>
-          <div class="bar-bg"><div class="bar-fill" style="width:${pct(d.neutral_score)}%;background:${BAR_COLORS.neutral}"></div></div>
-          <span class="bar-val">${pct(d.neutral_score)}%</span>
+          <div class="bar-bg"><div class="bar-fill" style="width:${pct(neutralVal)}%;background:${BAR_COLORS.neutral}"></div></div>
+          <span class="bar-val">${pct(neutralVal)}%</span>
         </div>`;
 
       const chips = d.highlighted_words?.length
@@ -168,7 +190,7 @@
 
       const verdictBadge = d.is_biased
         ? `<span class="badge biased">Bias ${pct(d.bias_score)}%</span>`
-        : `<span class="badge clean">Neutral ${pct(d.neutral_score)}%</span>`;
+        : `<span class="badge clean">Neutral ${pct(neutralVal)}%</span>`;
 
       const rwBtn = d.is_biased
         ? `<button class="btn" id="bm-rewrite">Neutralize Phrasing</button><div id="bm-rw-area"></div>`
@@ -185,13 +207,12 @@
         ${rwBtn}
       `);
 
-      const btn = shadow.getElementById("bm-rewrite");
-      if (btn) btn.addEventListener("click", () => runRewrite(d.scores));
+      shadow?.getElementById("bm-rewrite")?.addEventListener("click", () => runRewrite(scores));
     });
   }
 
   function applyReplacement(newText) {
-    const { editableEl, start, end, range } = lastSelection;
+    const { editableEl, start, end, range } = lastSelection || {};
     if (editableEl && (editableEl.tagName === "TEXTAREA" || editableEl.tagName === "INPUT")) {
       editableEl.focus();
       editableEl.setRangeText(newText, start, end, "end");
@@ -213,40 +234,51 @@
   }
 
   function runRewrite(scores) {
-    const area = shadow.getElementById("bm-rw-area");
-    const btn = shadow.getElementById("bm-rewrite");
-    btn.disabled = true;
-    btn.textContent = "Neutralizing...";
+    const area = shadow?.getElementById("bm-rw-area");
+    const btn = shadow?.getElementById("bm-rewrite");
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "Neutralizing...";
+    }
 
-    chrome.runtime.sendMessage({ type: "REWRITE", payload: { text: lastSelection.text, scores } }, (res) => {
-      btn.remove();
+    const targetText = lastSelection?.text || "";
+    chrome.runtime.sendMessage({ type: "REWRITE", payload: { text: targetText, scores } }, (res) => {
+      btn?.remove();
+      if (!area) return;
       if (!res || !res.ok) {
         area.innerHTML = `<div style="margin-top:8px;color:#e06c75;">Rewrite failed: ${esc(res?.error)}</div>`;
         return;
       }
-      const d = res.data;
+      const d = res.data || {};
       if (d.actually_neutral) {
         area.innerHTML = `<div style="margin-top:9px;color:#5fad9c;font-size:12px;">Looks neutral on review: ${esc(d.explanation || "")}</div>`;
         return;
       }
 
-      const actionLabel = lastSelection.editableEl ? "Replace Text" : "Copy";
+      const rw = d.rewrites || {};
+      const actionLabel = lastSelection?.editableEl ? "Replace Text" : "Copy";
       area.innerHTML = `
         <div style="margin-top:8px;font-size:12px;color:#91847e;">${esc(d.explanation || "")}</div>
+        ${rw.minimal ? `
+        <div class="rw-box">
+          <div class="rw-tag">Minimal</div>
+          <div class="rw-txt">${esc(rw.minimal)}</div>
+          <button class="rw-act" data-rw="minimal">${actionLabel}</button>
+        </div>` : ""}
         <div class="rw-box">
           <div class="rw-tag">Casual</div>
-          <div class="rw-txt">${esc(d.rewrites?.casual || "")}</div>
+          <div class="rw-txt">${esc(rw.casual || rw.minimal || targetText)}</div>
           <button class="rw-act" data-rw="casual">${actionLabel}</button>
         </div>
         <div class="rw-box">
           <div class="rw-tag">Professional</div>
-          <div class="rw-txt">${esc(d.rewrites?.professional || "")}</div>
+          <div class="rw-txt">${esc(rw.professional || rw.casual || targetText)}</div>
           <button class="rw-act" data-rw="professional">${actionLabel}</button>
         </div>
       `;
       area.querySelectorAll(".rw-act").forEach((b) => {
         b.addEventListener("click", () => {
-          const val = d.rewrites?.[b.dataset.rw] || "";
+          const val = rw[b.dataset.rw] || "";
           const replaced = applyReplacement(val);
           if (!replaced) b.textContent = "Copied";
         });
@@ -254,10 +286,10 @@
     });
   }
 
-  // Right-click context menu (works even if floating pill is OFF)
+  // Right-click context menu
   chrome.runtime.onMessage.addListener((msg) => {
     if (msg.type === "CONTEXT_CHECK" && msg.text) {
-      chrome.storage.local.get({ enabled: true }, (cfg) => {
+      getSettings({ enabled: true }, (cfg) => {
         if (!cfg.enabled) return;
         const payload = getSelectedPayload();
         lastSelection = payload || { text: msg.text, rect: { left: 40, bottom: 60 }, editableEl: null, start: 0, end: 0, range: null };
@@ -266,10 +298,10 @@
     }
   });
 
-  // Mouseup listener (checks settings before showing floating pill)
+  // Optional floating pill on selection
   document.addEventListener("mouseup", (e) => {
     if (host && e.composedPath().includes(host)) return;
-    chrome.storage.local.get({ enabled: true, floatingPill: false }, (cfg) => {
+    getSettings({ enabled: true, floatingPill: false }, (cfg) => {
       if (!cfg.enabled || !cfg.floatingPill) {
         clearUI();
         return;
