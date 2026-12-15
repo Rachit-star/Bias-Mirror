@@ -12,6 +12,15 @@
     neutral: "#5fad9c",
   };
 
+  // Checks if the extension was reloaded in chrome://extensions
+  function isExtensionAlive() {
+    try {
+      return Boolean(typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.id);
+    } catch (_) {
+      return false;
+    }
+  }
+
   function esc(str = "") {
     return String(str).replace(/[&<>"']/g, (ch) => ({
       "&": "&amp;",
@@ -22,11 +31,17 @@
     }[ch]));
   }
 
-  // Safe storage helper - never throws if chrome.storage is missing
   function getSettings(defaults, callback) {
+    if (!isExtensionAlive()) {
+      callback(defaults);
+      return;
+    }
     try {
-      if (typeof chrome !== "undefined" && chrome.storage?.local) {
-        chrome.storage.local.get(defaults, (res) => callback(res || defaults));
+      if (chrome?.storage?.local) {
+        chrome.storage.local.get(defaults, (res) => {
+          if (chrome.runtime?.lastError) callback(defaults);
+          else callback(res || defaults);
+        });
         return;
       }
     } catch (_) {}
@@ -145,22 +160,17 @@
   }
 
   function runAnalyze() {
-    renderCard(`<div class="hdr"><span class="title">Bias Mirror</span><button class="close" id="bm-close">×</button></div><div id="bm-status" style="color:#91847e;">Analyzing text...</div>`);
-    const targetText = lastSelection?.text || "";
-    if (!targetText) {
-      renderCard(`<div class="hdr"><span class="title">Bias Mirror</span><button class="close" id="bm-close">×</button></div><div style="color:#e06c75;">No text selected.</div>`);
+    if (!isExtensionAlive()) {
+      renderCard(`<div class="hdr"><span class="title">Bias Mirror</span><button class="close" id="bm-close">×</button></div><div style="color:#e06c75;">Extension was reloaded. Please refresh this tab.</div>`);
       return;
     }
 
-    const wakeTimer = setTimeout(() => {
-      const st = shadow?.getElementById("bm-status");
-      if (st) st.textContent = "Connecting to backend...";
-    }, 2500);
+    renderCard(`<div class="hdr"><span class="title">Bias Mirror</span><button class="close" id="bm-close">×</button></div><div id="bm-status" style="color:#91847e;">Analyzing text...</div>`);
+    const targetText = lastSelection?.text || "";
 
     chrome.runtime.sendMessage({ type: "ANALYZE", payload: { text: targetText } }, (res) => {
-      clearTimeout(wakeTimer);
-      if (!res || !res.ok) {
-        renderCard(`<div class="hdr"><span class="title">Bias Mirror</span><button class="close" id="bm-close">×</button></div><div style="color:#e06c75;">Error: ${esc(res?.error || "Backend offline")}</div>`);
+      if (chrome.runtime?.lastError || !res || !res.ok) {
+        renderCard(`<div class="hdr"><span class="title">Bias Mirror</span><button class="close" id="bm-close">×</button></div><div style="color:#e06c75;">Error: ${esc(res?.error || chrome.runtime?.lastError?.message || "Backend offline")}</div>`);
         return;
       }
       const d = res.data || {};
@@ -234,6 +244,7 @@
   }
 
   function runRewrite(scores) {
+    if (!isExtensionAlive()) return;
     const area = shadow?.getElementById("bm-rw-area");
     const btn = shadow?.getElementById("bm-rewrite");
     if (btn) {
@@ -245,8 +256,8 @@
     chrome.runtime.sendMessage({ type: "REWRITE", payload: { text: targetText, scores } }, (res) => {
       btn?.remove();
       if (!area) return;
-      if (!res || !res.ok) {
-        area.innerHTML = `<div style="margin-top:8px;color:#e06c75;">Rewrite failed: ${esc(res?.error)}</div>`;
+      if (chrome.runtime?.lastError || !res || !res.ok) {
+        area.innerHTML = `<div style="margin-top:8px;color:#e06c75;">Rewrite failed: ${esc(res?.error || chrome.runtime?.lastError?.message)}</div>`;
         return;
       }
       const d = res.data || {};
@@ -286,8 +297,7 @@
     });
   }
 
-  // Right-click context menu
-  chrome.runtime.onMessage.addListener((msg) => {
+  chrome.runtime?.onMessage?.addListener((msg) => {
     if (msg.type === "CONTEXT_CHECK" && msg.text) {
       getSettings({ enabled: true }, (cfg) => {
         if (!cfg.enabled) return;
@@ -298,8 +308,8 @@
     }
   });
 
-  // Optional floating pill on selection
   document.addEventListener("mouseup", (e) => {
+    if (!isExtensionAlive()) return; // Quietly exit if extension was reloaded
     if (host && e.composedPath().includes(host)) return;
     getSettings({ enabled: true, floatingPill: false }, (cfg) => {
       if (!cfg.enabled || !cfg.floatingPill) {
