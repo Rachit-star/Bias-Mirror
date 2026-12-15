@@ -32,7 +32,6 @@ export default function BiasReport({
 
   if (!result) return null;
 
-  // Normalize gracefully whether backend returns v3 or v2 JSON
   const rawScores = result.scores || {};
   const scores = {};
   for (const k of LABEL_ORDER) {
@@ -62,12 +61,15 @@ export default function BiasReport({
     setTimeout(() => setCopiedKey(null), 1600);
   };
 
+  const currentRewriteText = rewriteData?.rewrites?.[rwTab] || "";
+  const currentRwScore = rewriteData?.rewrite_scores?.[rwTab];
+
   return (
     <div className="report">
-      {/* Header Verdict */}
+      {/* Header Diagnostic */}
       <div className="report-header">
         <div>
-          <div className="section-heading" style={{ marginBottom: 4 }}>
+          <div className="section-heading" style={{ marginBottom: 6 }}>
             Mirror Diagnostic
           </div>
           <div className="verdict-row">
@@ -83,7 +85,7 @@ export default function BiasReport({
         </div>
       </div>
 
-      {/* 5 Independent Multi-Label Bars + Neutral */}
+      {/* 5-Axis Multi-Label Bars + Neutral */}
       <div className="scores-section">
         {LABEL_ORDER.map((lbl) => {
           const val = pct(scores[lbl]);
@@ -120,7 +122,7 @@ export default function BiasReport({
         </div>
       </div>
 
-      {/* Flagged Words Chips */}
+      {/* Flagged Tokens */}
       {result.highlighted_words?.length > 0 && (
         <div className="highlights-section">
           <div className="section-heading">Key Contributing Terms</div>
@@ -134,46 +136,63 @@ export default function BiasReport({
         </div>
       )}
 
-      {/* Rewrite Studio */}
+      {/* Trigger Neutralize Action */}
       {isBiased && !rewriteData && (
         <button
           type="button"
-          className="btn btn-silver-full"
+          className="btn btn-neutralize-full"
           onClick={onRewrite}
           disabled={rewriting}
         >
-          {rewriting ? "Generating Neutral Rewrites..." : "✨ Suggest Neutral Rewrite"}
+          {rewriting ? (
+            <span className="btn-loading-flex">
+              <span className="btn-mini-spinner" />
+              Generating revisions...
+            </span>
+          ) : (
+            <>
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+                <path d="M3 3v5h5" />
+                <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" />
+                <path d="M16 21h5v-5" />
+              </svg>
+              Neutralize Phrasing
+            </>
+          )}
         </button>
       )}
 
       {rewriteError && <div className="error-box">{rewriteError}</div>}
 
+      {/* Revision Studio Card */}
       {rewriteData && (
         <motion.div
           className="rewrite-studio"
-          initial={{ opacity: 0, y: 6 }}
+          initial={{ opacity: 0, y: 8 }}
           animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.25, ease: "easeOut" }}
         >
           <div className="rewrite-studio-top">
-            <span className="rewrite-label">
-              {rewriteData.actually_neutral ? "✓ Looks Neutral on Review" : "✨ Neutral Rewrite Studio"}
-            </span>
+            <div className="rw-header-left">
+              <span className="rw-dot-status" />
+              <span className="rewrite-label">
+                {rewriteData.actually_neutral ? "Confirmed Neutral" : "Neutral Revisions"}
+              </span>
+            </div>
+
             {!rewriteData.actually_neutral && (
               <div className="rw-tabs">
-                <button
-                  type="button"
-                  className={`rw-tab ${rwTab === "casual" ? "active" : ""}`}
-                  onClick={() => setRwTab("casual")}
-                >
-                  Casual
-                </button>
-                <button
-                  type="button"
-                  className={`rw-tab ${rwTab === "professional" ? "active" : ""}`}
-                  onClick={() => setRwTab("professional")}
-                >
-                  Professional
-                </button>
+                {["minimal", "casual", "professional"].map((tab) => (
+                  <button
+                    key={tab}
+                    type="button"
+                    className={`rw-tab ${rwTab === tab ? "active" : ""}`}
+                    onClick={() => setRwTab(tab)}
+                  >
+                    {tab}
+                  </button>
+                ))}
               </div>
             )}
           </div>
@@ -182,24 +201,35 @@ export default function BiasReport({
             <p className="rw-explanation">{rewriteData.explanation}</p>
           )}
 
-          {!rewriteData.actually_neutral && rewriteData.rewrites && (
+          {!rewriteData.actually_neutral && currentRewriteText && (
             <div className="rewrite-block">
-              <p className="rw-output">{rewriteData.rewrites[rwTab]}</p>
-              <div className="rw-actions">
-                <button
-                  type="button"
-                  className="btn btn-primary btn-sm"
-                  onClick={() => onApplyRewrite(rewriteData.rewrites[rwTab])}
-                >
-                  Apply to Editor
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-sm"
-                  onClick={() => handleCopy(rwTab, rewriteData.rewrites[rwTab])}
-                >
-                  {copiedKey === rwTab ? "Copied ✓" : "Copy"}
-                </button>
+              <p className="rw-output">{currentRewriteText}</p>
+
+              <div className="rw-footer">
+                <div className="rw-meta-tags">
+                  {typeof currentRwScore === "number" && (
+                    <span className="rw-score-drop">
+                      Bias: {pct(biasScore)}% → {pct(currentRwScore)}%
+                    </span>
+                  )}
+                </div>
+
+                <div className="rw-actions">
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={() => onApplyRewrite(currentRewriteText)}
+                  >
+                    Apply to Editor
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => handleCopy(rwTab, currentRewriteText)}
+                  >
+                    {copiedKey === rwTab ? "Copied" : "Copy"}
+                  </button>
+                </div>
               </div>
             </div>
           )}
