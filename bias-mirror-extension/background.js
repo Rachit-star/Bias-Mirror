@@ -1,5 +1,23 @@
-// Switch to "http://127.0.0.1:8000" while testing locally, or keep HF Space URL once pushed!
 const API_BASE = "https://noire2903-bias-mirror-api.hf.space";
+
+chrome.runtime.onInstalled.addListener(() => {
+  chrome.contextMenus.create({
+    id: "bias-mirror-check",
+    title: "Check with Bias Mirror",
+    contexts: ["selection"],
+  });
+});
+
+chrome.contextMenus.onClicked.addListener((info, tab) => {
+  if (info.menuItemId === "bias-mirror-check" && tab?.id && info.selectionText) {
+    chrome.tabs
+      .sendMessage(tab.id, {
+        type: "CONTEXT_CHECK",
+        text: info.selectionText.trim(),
+      })
+      .catch(() => {});
+  }
+});
 
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg.type === "ANALYZE" || msg.type === "REWRITE") {

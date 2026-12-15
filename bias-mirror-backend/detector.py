@@ -4,11 +4,7 @@ import re
 import numpy as np
 import torch
 from huggingface_hub import hf_hub_download
-from transformers import (
-    AutoModelForSequenceClassification,
-    DebertaV2Tokenizer,
-    PreTrainedTokenizerFast,
-)
+from transformers import AutoModelForSequenceClassification, DebertaV2Tokenizer, PreTrainedTokenizerFast
 
 DEFAULT_LABELS = ["gender", "racial", "physical_appearance", "political", "toxic"]
 DEFAULT_THRESHOLDS = {
@@ -19,144 +15,100 @@ DEFAULT_THRESHOLDS = {
     "toxic": 0.50,
 }
 
+local_dir = "./models/bias_mirror_deberta_v3"
+MODEL_ID = os.getenv("MODEL_ID", local_dir if os.path.isdir(local_dir) else "Noire2903/bias-mirror-deberta-v3")
+HF_TOKEN = os.getenv("HF_TOKEN") or None
+DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
-class BiasDetector:
-    def __init__(self, model_id: str, hf_token: str | None = None):
-        self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        self.tokenizer = self._load_tokenizer(model_id, hf_token)
-        self.model = (
-            AutoModelForSequenceClassification.from_pretrained(
-                model_id, token=hf_token, torch_dtype=torch.float32
-            )
-            .to(self.device)
-            .eval()
+
+def _load_tokenizer():
+    tok_json = os.path.join(MODEL_ID, "tokenizer.json")
+    if os.path.isfile(tok_json):
+        return PreTrainedTokenizerFast(
+            tokenizer_file=tok_json,
+            unk_token="[UNK]", sep_token="[SEP]", pad_token="[PAD]", cls_token="[CLS]", mask_token="[MASK]",
         )
-        self.labels, self.thresholds = self._load_metadata(model_id, hf_token)
+    spm = os.path.join(MODEL_ID, "spm.model")
+    if os.path.isfile(spm):
+        return DebertaV2Tokenizer(vocab_file=spm)
+    try:
+        return DebertaV2Tokenizer.from_pretrained(MODEL_ID, token=HF_TOKEN)
+    except Exception:
+        return DebertaV2Tokenizer.from_pretrained("microsoft/deberta-v3-base")
 
-    def _load_tokenizer(self, model_id: str, hf_token: str | None):
-        print(f"[BiasDetector] Loading from: {model_id}")
-        if os.path.isdir(model_id):
-            print("[BiasDetector] Files found:", os.listdir(model_id))
 
-        tok_json = os.path.join(model_id, "tokenizer.json")
-        if os.path.isfile(tok_json):
-            return PreTrainedTokenizerFast(
-                tokenizer_file=tok_json,
-                unk_token="[UNK]",
-                sep_token="[SEP]",
-                pad_token="[PAD]",
-                cls_token="[CLS]",
-                mask_token="[MASK]",
-            )
-
-        spm_path = os.path.join(model_id, "spm.model")
-        if os.path.isfile(spm_path):
-            return DebertaV2Tokenizer(vocab_file=spm_path)
-
+def _load_metadata():
+    meta = None
+    local_meta = os.path.join(MODEL_ID, "thresholds.json")
+    if os.path.isfile(local_meta):
+        meta = json.load(open(local_meta))
+    elif not os.path.isdir(MODEL_ID):
         try:
-            return DebertaV2Tokenizer.from_pretrained(model_id, token=hf_token)
+            meta = json.load(open(hf_hub_download(MODEL_ID, "thresholds.json", token=HF_TOKEN)))
         except Exception:
-            return DebertaV2Tokenizer.from_pretrained("microsoft/deberta-v3-base")        # 1. Load tokenizer.json directly (avoids transformers 5.x DeBERTa slow-tokenizer NoneType bug)
-        tok_json = os.path.join(model_id, "tokenizer.json")
-        if os.path.isfile(tok_json):
-            return PreTrainedTokenizerFast(
-                tokenizer_file=tok_json,
-                unk_token="[UNK]",
-                sep_token="[SEP]",
-                pad_token="[PAD]",
-                cls_token="[CLS]",
-                mask_token="[MASK]",
-            )
+            pass
 
-        # 2. If loading from Hugging Face Hub repo, download tokenizer.json directly
-        if not os.path.isdir(model_id):
-            try:
-                dl_tok = hf_hub_download(repo_id=model_id, filename="tokenizer.json", token=hf_token)
-                return PreTrainedTokenizerFast(
-                    tokenizer_file=dl_tok,
-                    unk_token="[UNK]",
-                    sep_token="[SEP]",
-                    pad_token="[PAD]",
-                    cls_token="[CLS]",
-                    mask_token="[MASK]",
-                )
-            except Exception:
-                pass
-
-        return AutoTokenizer.from_pretrained(model_id, token=hf_token)
-
-    def _load_metadata(self, model_id: str, hf_token: str | None):
-        meta = None
-        local_path = os.path.join(model_id, "thresholds.json")
-        if os.path.isfile(local_path):
-            with open(local_path, "r") as f:
-                meta = json.load(f)
-        elif not os.path.isdir(model_id):
-            try:
-                dl = hf_hub_download(repo_id=model_id, filename="thresholds.json", token=hf_token)
-                with open(dl, "r") as f:
-                    meta = json.load(f)
-            except Exception:
-                meta = None
-
-        if meta:
-            labels = meta.get("labels", DEFAULT_LABELS)
-            thresholds = {k: max(float(v), 0.45) for k, v in meta.get("thresholds", {}).items()}
-            for k in labels:
-                thresholds.setdefault(k, 0.50)
-            return labels, thresholds
-
+    if not meta:
         return DEFAULT_LABELS, DEFAULT_THRESHOLDS
 
-    def _predict_probs(self, texts: list[str]) -> np.ndarray:
-        enc = self.tokenizer(
-            texts, return_tensors="pt", truncation=True, padding=True, max_length=96
-        ).to(self.device)
-        with torch.no_grad():
-            logits = self.model(**enc).logits
-            return torch.sigmoid(logits).cpu().numpy()
+    labels = meta.get("labels", DEFAULT_LABELS)
+    thresholds = {k: max(float(v), 0.45) for k, v in meta.get("thresholds", {}).items()}
+    for k in labels:
+        thresholds.setdefault(k, 0.50)
+    return labels, thresholds
 
-    def _find_flagged_words(
-        self, text: str, base_probs: np.ndarray, flagged_labels: list[str]
-    ) -> list[str]:
-        words = text.split()
-        if not flagged_labels or len(words) < 2 or len(words) > 35:
-            return []
 
-        variants = [" ".join(words[:i] + words[i + 1 :]) for i in range(len(words))]
-        variant_probs = self._predict_probs(variants)
-        flagged_idxs = [self.labels.index(lbl) for lbl in flagged_labels]
+tokenizer = _load_tokenizer()
+model = AutoModelForSequenceClassification.from_pretrained(
+    MODEL_ID, token=HF_TOKEN, dtype=torch.float32
+).to(DEVICE).eval()
+LABELS, THRESHOLDS = _load_metadata()
 
-        drops = []
-        for i, w in enumerate(words):
-            drop = max(float(base_probs[idx] - variant_probs[i][idx]) for idx in flagged_idxs)
-            clean_w = re.sub(r"^[^\w]+|[^\w]+$", "", w)
-            if drop >= 0.08 and len(clean_w) > 1:
-                drops.append((drop, clean_w))
 
-        drops.sort(reverse=True)
-        seen, out = set(), []
-        for _, w in drops[:5]:
-            if w.lower() not in seen:
-                seen.add(w.lower())
-                out.append(w)
-        return out
+def predict_probs(texts: list[str]) -> np.ndarray:
+    enc = tokenizer(texts, return_tensors="pt", truncation=True, padding=True, max_length=96).to(DEVICE)
+    with torch.no_grad():
+        return torch.sigmoid(model(**enc).logits).cpu().numpy()
 
-    def analyze(self, text: str) -> dict:
-        probs = self._predict_probs([text])[0]
-        scores = {lbl: round(float(p), 4) for lbl, p in zip(self.labels, probs)}
-        bias_score = round(float(probs.max()), 4)
-        neutral_score = round(max(0.0, 1.0 - bias_score), 4)
-        flagged_labels = [lbl for lbl, p in zip(self.labels, probs) if p >= self.thresholds[lbl]]
-        highlighted_words = self._find_flagged_words(text, probs, flagged_labels)
 
-        return {
-            "text": text,
-            "is_biased": len(flagged_labels) > 0,
-            "bias_score": bias_score,
-            "neutral_score": neutral_score,
-            "scores": scores,
-            "flagged_labels": flagged_labels,
-            "highlighted_words": highlighted_words,
-            "thresholds": self.thresholds,
-        }
+def _flagged_words(text: str, base_probs: np.ndarray, flagged: list[str]) -> list[str]:
+    words = text.split()
+    if not flagged or len(words) < 2 or len(words) > 35:
+        return []
+
+    variants = [" ".join(words[:i] + words[i + 1 :]) for i in range(len(words))]
+    var_probs = predict_probs(variants)
+    idxs = [LABELS.index(lbl) for lbl in flagged]
+
+    drops = []
+    for i, w in enumerate(words):
+        drop = max(float(base_probs[j] - var_probs[i][j]) for j in idxs)
+        clean_w = re.sub(r"^[^\w]+|[^\w]+$", "", w)
+        if drop >= 0.08 and len(clean_w) > 1:
+            drops.append((drop, clean_w))
+
+    drops.sort(reverse=True)
+    seen, out = set(), []
+    for _, w in drops[:5]:
+        if w.lower() not in seen:
+            seen.add(w.lower())
+            out.append(w)
+    return out
+
+
+def analyze(text: str) -> dict:
+    probs = predict_probs([text])[0]
+    scores = {lbl: round(float(p), 4) for lbl, p in zip(LABELS, probs)}
+    bias_score = round(float(probs.max()), 4)
+    flagged = [lbl for lbl, p in zip(LABELS, probs) if p >= THRESHOLDS[lbl]]
+
+    return {
+        "text": text,
+        "is_biased": len(flagged) > 0,
+        "bias_score": bias_score,
+        "neutral_score": round(max(0.0, 1.0 - bias_score), 4),
+        "scores": scores,
+        "flagged_labels": flagged,
+        "highlighted_words": _flagged_words(text, probs, flagged),
+        "thresholds": THRESHOLDS,
+    }
