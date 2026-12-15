@@ -1,21 +1,25 @@
 const API_BASE = "https://noire2903-bias-mirror-api.hf.space";
 
 chrome.runtime.onInstalled.addListener(() => {
-  chrome.contextMenus.create({
-    id: "bias-mirror-check",
-    title: "Check with Bias Mirror",
-    contexts: ["selection"],
+  chrome.contextMenus.removeAll(() => {
+    chrome.contextMenus.create({
+      id: "bias-mirror-check",
+      title: "Check with Bias Mirror",
+      contexts: ["selection"],
+    });
   });
 });
 
 chrome.contextMenus.onClicked.addListener((info, tab) => {
-  if (info.menuItemId === "bias-mirror-check" && tab?.id && info.selectionText) {
-    chrome.tabs
-      .sendMessage(tab.id, {
+  if (info.menuItemId === "bias-mirror-check" && tab?.id) {
+    chrome.tabs.sendMessage(
+      tab.id,
+      {
         type: "CONTEXT_CHECK",
-        text: info.selectionText.trim(),
-      })
-      .catch(() => {});
+        text: (info.selectionText || "").trim(),
+      },
+      { frameId: info.frameId }
+    ).catch(() => {});
   }
 });
 
